@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     profiles_dir: str = "./data/profiles"
     embedding_model: str = "all-MiniLM-L6-v2"
     observer_interval: int = 10
+    conversation_history_limit: int = 10
+    llm_timeout: int = 60
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 

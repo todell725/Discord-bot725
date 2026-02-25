@@ -46,16 +46,19 @@ class EpisodicMemory:
 
     def get_recent(self, user_id: int, n: int = 10) -> list[str]:
         collection = self._store.get_collection(self._collection_name(user_id))
-        if collection.count() == 0:
+        total = collection.count()
+        if total == 0:
             return []
+
+        # Fetch all docs so we can sort by timestamp and pick the true N most recent.
+        # ChromaDB's .get(limit=n) returns by insertion order, not by timestamp,
+        # so a small limit would miss recent entries if IDs aren't sequential.
         results = collection.get(
-            limit=n,
             include=["documents", "metadatas"],
         )
-        # Sort by timestamp descending
         paired = list(zip(results["metadatas"], results["documents"]))
         paired.sort(key=lambda x: x[0].get("timestamp", 0), reverse=True)
-        return [doc for _, doc in paired]
+        return [doc for _, doc in paired[:n]]
 
     def clear(self, user_id: int) -> None:
         self._store.delete_collection(self._collection_name(user_id))

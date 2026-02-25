@@ -57,6 +57,7 @@ class PromptBuilder:
         profile: UserProfile,
         episodic_memories: list[str],
         user_message: str,
+        conversation_history: list[dict] | None = None,
         attachments: list[tuple[str, bytes]] | None = None,
     ) -> list[dict]:
         tier = get_tier(profile.relationship_score)
@@ -76,6 +77,10 @@ class PromptBuilder:
         )
 
         messages: list[dict] = [{"role": "system", "content": system_prompt}]
+
+        # Inject recent conversation history for multi-turn context
+        if conversation_history:
+            messages.extend(conversation_history)
 
         # Build user message (with optional image attachments)
         if attachments:

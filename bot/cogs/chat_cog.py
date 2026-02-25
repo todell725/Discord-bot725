@@ -1,58 +1,63 @@
 import asyncio
 import io
 import logging
+from collections import OrderedDict
 
-import aiohttp
 import discord
 from discord.ext import commands
 
 from config.settings import settings
-from image_gen.fooocus_client import FooocusClient
 from image_gen.prompt_enhancer import PromptEnhancer
-from llm.client import LLMClient
 from llm.prompt_builder import PromptBuilder
 from llm.response_parser import ResponseParser
-from memory.chroma_store import ChromaStore
-from memory.episodic import EpisodicMemory
-from memory.observer import Observer
-from memory.profile_manager import ProfileManager
+from memory.conversation_history import ConversationHistory
 
 logger = logging.getLogger(__name__)
 
 IMAGE_MIME_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
+MAX_LOCKS = 1000
 
 
 class ChatCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.llm = LLMClient()
+        # Use shared services from bot instance (set up by client.py)
+        self.llm = bot.shared_llm
+        self.profiles = bot.shared_profiles
+        self.chroma = bot.shared_chroma
+        self.episodic = bot.shared_episodic
+        self.fooocus = bot.shared_fooocus
+        self.observer = bot.shared_observer
+
         self.parser = ResponseParser()
         self.prompt_builder = PromptBuilder()
-        self.chroma = ChromaStore()
-        self.episodic = EpisodicMemory(self.chroma)
-        self.profiles = ProfileManager()
-        self.fooocus = FooocusClient()
         self.enhancer = PromptEnhancer()
-        self.observer = Observer(self.llm, self.episodic, self.profiles)
-        self._locks: dict[int, asyncio.Lock] = {}
+        self.conversation_history = ConversationHistory()
+        self._locks: OrderedDict[int, asyncio.Lock] = OrderedDict()
+        self._observer_tasks: set[asyncio.Task] = set()
 
     def _get_lock(self, user_id: int) -> asyncio.Lock:
-        if user_id not in self._locks:
-            self._locks[user_id] = asyncio.Lock()
-        return self._locks[user_id]
+        if user_id in self._locks:
+            self._locks.move_to_end(user_id)
+            return self._locks[user_id]
+        lock = asyncio.Lock()
+        self._locks[user_id] = lock
+        # Evict oldest locks when over capacity
+        while len(self._locks) > MAX_LOCKS:
+            self._locks.popitem(last=False)
+        return lock
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot:
             return
-        if not message.guild:
-            return
 
-        # Respond when mentioned or in DMs
-        if self.bot.user not in message.mentions and not isinstance(
-            message.channel, discord.DMChannel
-        ):
-            return
+        is_dm = isinstance(message.channel, discord.DMChannel)
+
+        # In guilds, only respond when mentioned; in DMs, always respond
+        if not is_dm:
+            if self.bot.user not in message.mentions:
+                return
 
         async with self._get_lock(message.author.id):
             await self._handle_message(message)
@@ -73,31 +78,38 @@ class ChatCog(commands.Cog):
             # 2. Extract image attachments
             attachments = await self._extract_attachments(message)
 
-            # 3. Build prompt
+            # 3. Get recent conversation history
+            history = self.conversation_history.get_messages(user_id)
+
+            # 4. Build prompt (now with conversation history)
             messages = self.prompt_builder.build(
                 profile=profile,
                 episodic_memories=memories,
                 user_message=content,
+                conversation_history=history,
                 attachments=attachments,
             )
 
-            # 4. Call LLM with typing indicator
+            # 5. Call LLM with typing indicator
             async with message.channel.typing():
                 raw_response = await self.llm.chat_completion(messages)
 
-            # 5. Parse response
+            # 6. Parse response
             parsed = self.parser.parse(raw_response)
 
-            # 6. Store in episodic memory
+            # 7. Store in episodic memory + conversation history
             self.episodic.store(user_id, content, parsed.text, parsed.internal_mood)
+            self.conversation_history.add_exchange(user_id, content, parsed.text)
 
-            # 7. Update profile mood
+            # 8. Batch profile updates (mood + memory_update + turn count) into a single save
             profile.current_mood = parsed.internal_mood
-            self.profiles.save(profile)
-
-            # 8. Handle memory update
+            profile.turn_count += 1
             if parsed.memory_update:
-                self.profiles.add_memory_note(user_id, parsed.memory_update)
+                profile.memory_notes.append(parsed.memory_update)
+                from memory.profile_manager import MAX_MEMORY_NOTES
+                if len(profile.memory_notes) > MAX_MEMORY_NOTES:
+                    profile.memory_notes = profile.memory_notes[-MAX_MEMORY_NOTES:]
+            self.profiles.save(profile)
 
             # 9. Dispatch response
             if parsed.type == "image_request":
@@ -105,10 +117,11 @@ class ChatCog(commands.Cog):
             else:
                 await self._send_text(message, parsed.text)
 
-            # 10. Check observer interval
-            turn_count = self.profiles.increment_turns(user_id)
-            if turn_count % settings.observer_interval == 0:
-                asyncio.create_task(self.observer.run_observation(user_id))
+            # 10. Check observer interval (track the task for clean shutdown)
+            if profile.turn_count % settings.observer_interval == 0:
+                task = asyncio.create_task(self.observer.run_observation(user_id))
+                self._observer_tasks.add(task)
+                task.add_done_callback(self._observer_tasks.discard)
 
         except Exception:
             logger.exception("Error handling message from %s", user_id)
@@ -116,6 +129,13 @@ class ChatCog(commands.Cog):
                 "Sorry, I got a bit lost in my thoughts. Could you try again?",
                 mention_author=False,
             )
+
+    async def cog_unload(self) -> None:
+        """Cancel pending observer tasks on shutdown."""
+        for task in self._observer_tasks:
+            task.cancel()
+        if self._observer_tasks:
+            await asyncio.gather(*self._observer_tasks, return_exceptions=True)
 
     async def _handle_image_response(
         self, message: discord.Message, parsed
