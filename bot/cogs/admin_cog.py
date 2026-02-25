@@ -5,7 +5,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from config.constants import get_tier
-from memory.profile_manager import ProfileManager
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +12,8 @@ logger = logging.getLogger(__name__)
 class AdminCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.profiles = ProfileManager()
+        # Use shared service from bot instance
+        self.profiles = bot.shared_profiles
 
     @app_commands.command(name="sync", description="Force sync slash commands (admin only)")
     @app_commands.checks.has_permissions(administrator=True)

@@ -1,5 +1,6 @@
 import logging
 
+import httpx
 from openai import AsyncOpenAI
 
 from config.settings import settings
@@ -12,6 +13,7 @@ class LLMClient:
         self._client = AsyncOpenAI(
             base_url=settings.llm_base_url,
             api_key="ollama",
+            timeout=httpx.Timeout(settings.llm_timeout, connect=10.0),
         )
         self.model = settings.llm_model
 

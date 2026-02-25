@@ -13,6 +13,17 @@ class FooocusClient:
     def __init__(self) -> None:
         self.base_url = settings.fooocus_api_url.rstrip("/")
         self.timeout = aiohttp.ClientTimeout(total=120)
+        self._session: aiohttp.ClientSession | None = None
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(timeout=self.timeout)
+        return self._session
+
+    async def close(self) -> None:
+        if self._session and not self._session.closed:
+            await self._session.close()
+            self._session = None
 
     async def generate(
         self,
@@ -32,10 +43,10 @@ class FooocusClient:
             "cfg_scale": 7.0,
         }
 
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
-            async with session.post(url, json=payload) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
+        session = self._get_session()
+        async with session.post(url, json=payload) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
 
         # Fooocus-API returns a list of results with base64 encoded images
         if isinstance(data, list) and data:
@@ -48,17 +59,17 @@ class FooocusClient:
         raise RuntimeError("Unexpected Fooocus-API response format")
 
     async def _download_image(self, url: str) -> bytes:
-        async with aiohttp.ClientSession(timeout=self.timeout) as session:
-            async with session.get(url) as resp:
-                resp.raise_for_status()
-                return await resp.read()
+        session = self._get_session()
+        async with session.get(url) as resp:
+            resp.raise_for_status()
+            return await resp.read()
 
     async def health_check(self) -> bool:
         try:
             url = f"{self.base_url}/docs"
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
-                async with session.get(url) as resp:
-                    return resp.status == 200
+            session = self._get_session()
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                return resp.status == 200
         except Exception:
             logger.warning("Fooocus health check failed", exc_info=True)
             return False

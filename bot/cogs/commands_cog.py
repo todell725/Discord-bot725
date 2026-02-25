@@ -5,11 +5,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from config.constants import get_tier
-from image_gen.fooocus_client import FooocusClient
-from llm.client import LLMClient
-from memory.chroma_store import ChromaStore
-from memory.episodic import EpisodicMemory
-from memory.profile_manager import ProfileManager
 
 logger = logging.getLogger(__name__)
 
@@ -17,11 +12,11 @@ logger = logging.getLogger(__name__)
 class CommandsCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.llm = LLMClient()
-        self.chroma = ChromaStore()
-        self.episodic = EpisodicMemory(self.chroma)
-        self.profiles = ProfileManager()
-        self.fooocus = FooocusClient()
+        # Use shared services from bot instance
+        self.llm = bot.shared_llm
+        self.episodic = bot.shared_episodic
+        self.profiles = bot.shared_profiles
+        self.fooocus = bot.shared_fooocus
 
     @app_commands.command(name="profile", description="View your relationship profile with Luna")
     async def profile(self, interaction: discord.Interaction) -> None:
